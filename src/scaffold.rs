@@ -7,7 +7,7 @@ use std::path::Path;
 use crate::config::ProjectConfig;
 use crate::plan::{Plan, Step};
 use crate::providers::database;
-use crate::providers::{AppProvider, Backend};
+use crate::providers::{AppProvider, Wire};
 
 pub const FRONTEND_DIR: &str = "frontend";
 pub const BACKEND_DIR: &str = "backend";
@@ -27,6 +27,10 @@ pub fn build_plan(config: &ProjectConfig, parent: &Path) -> Plan {
         plan.steps.extend(app.init_steps(dir, &config.name));
     }
     plan.require("git", "Git initialization");
+
+    for wire in wiring(config) {
+        plan.steps.extend(wire.steps);
+    }
 
     if let Some(db) = config.database {
         let db = db.spec();
@@ -52,6 +56,26 @@ fn apps(config: &ProjectConfig) -> Vec<(&'static str, &'static dyn AppProvider)>
         apps.push((BACKEND_DIR, b.provider()));
     }
     apps
+}
+
+/// How the selected components are connected to each other. Each provider
+/// configures its own side; this only decides which pairs to connect.
+pub fn wiring(config: &ProjectConfig) -> Vec<Wire> {
+    let mut wires = Vec::new();
+    let frontend = config.frontend.map(|f| f.provider());
+    let backend = config.backend.map(|b| b.provider());
+
+    if let (Some(fe), Some(be)) = (frontend, backend)
+        && let Some(origin) = fe.dev_origin()
+        && let Some((api_url, wire)) = be.serve_api(BACKEND_DIR, origin)
+    {
+        wires.push(wire);
+        wires.extend(fe.use_api(FRONTEND_DIR, &api_url));
+    }
+    if let (Some(be), Some(db)) = (backend, config.database) {
+        wires.extend(be.connect_database(BACKEND_DIR, &db.connection(&config.name)));
+    }
+    wires
 }
 
 pub fn readme(config: &ProjectConfig) -> String {
@@ -90,18 +114,20 @@ pub fn readme(config: &ProjectConfig) -> String {
         s.push_str("```sh\ncp .env.example .env\ndocker compose up -d\n```\n\n");
         s.push_str("Edit `.env` before the first start; it is ignored by Git. ");
         s.push_str(db.connection_notes());
-        if config.backend == Some(Backend::Laravel) {
-            let _ = writeln!(
-                s,
-                "\nTo point Laravel at it, set `DB_CONNECTION={}` and the matching `DB_*` values in `{BACKEND_DIR}/.env`.",
-                db.laravel_driver()
-            );
-        }
         s.push('\n');
     }
     for (dir, app) in apps(config) {
         let _ = writeln!(s, "### {} ({dir}/)\n", app.name());
         s.push_str(&app.run_instructions(dir));
+        s.push('\n');
+    }
+
+    let wires = wiring(config);
+    if !wires.is_empty() {
+        s.push_str("## How the parts are connected\n\nKiln configured:\n\n");
+        for wire in &wires {
+            let _ = writeln!(s, "- {}", wire.note);
+        }
         s.push('\n');
     }
 
@@ -144,7 +170,8 @@ pub fn gitignore() -> String {
 mod tests {
     use super::*;
     use crate::config::ProjectName;
-    use crate::providers::{Database, Frontend};
+    use crate::edit::Edit;
+    use crate::providers::{Backend, Database, Frontend};
     use std::path::PathBuf;
 
     fn config(f: Option<Frontend>, b: Option<Backend>, d: Option<Database>) -> ProjectConfig {
@@ -193,13 +220,132 @@ mod tests {
             Path::new("/work"),
         );
         assert_eq!(plan.root, PathBuf::from("/work/shop"));
-        assert_eq!(programs(&plan), ["npx", "composer", "git"]);
+        assert_eq!(programs(&plan), ["npx", "composer", "php", "git"]);
         assert_eq!(
             written(&plan),
-            ["compose.yaml", ".env.example", "README.md", "docs/README.md", ".gitignore"]
+            [
+                "frontend/.env.development",
+                "compose.yaml",
+                ".env.example",
+                "README.md",
+                "docs/README.md",
+                ".gitignore"
+            ]
         );
         let tools: Vec<_> = plan.tools.iter().map(|t| t.program).collect();
         assert_eq!(tools, ["node", "npx", "php", "composer", "git"]);
+    }
+
+    fn edits(plan: &Plan) -> Vec<(String, &Edit)> {
+        plan.steps
+            .iter()
+            .filter_map(|s| match s {
+                Step::Edit { path, edit } => Some((path.to_string_lossy().into_owned(), edit)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn env_value<'a>(edit: &'a Edit, key: &str) -> &'a str {
+        let Edit::SetEnv(pairs) = edit else { panic!("not an env edit") };
+        pairs.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str()).unwrap()
+    }
+
+    #[test]
+    fn laravel_is_pointed_at_the_database_in_env_and_example() {
+        let plan = build_plan(&config(None, Some(Backend::Laravel), Some(Database::Mysql)), Path::new("."));
+        let e = edits(&plan);
+        let paths: Vec<_> = e.iter().map(|(p, _)| p.as_str()).collect();
+        assert_eq!(paths, ["backend/.env", "backend/.env.example"]);
+        for (_, edit) in &e {
+            assert_eq!(env_value(edit, "DB_CONNECTION"), "mysql");
+            assert_eq!(env_value(edit, "DB_PORT"), "3306");
+            assert_eq!(env_value(edit, "DB_DATABASE"), "shop");
+            assert_eq!(env_value(edit, "DB_USERNAME"), "app");
+        }
+        // No frontend: no API setup.
+        assert_eq!(programs(&plan), ["composer", "git"]);
+    }
+
+    #[test]
+    fn wiring_matches_env_example_credentials() {
+        for db in [Database::Postgres, Database::Mysql, Database::SqlServer] {
+            let plan = build_plan(&config(None, Some(Backend::Laravel), Some(db)), Path::new("."));
+            let env = file(&plan, ".env.example");
+            let (_, edit) = &edits(&plan)[0];
+            for key in ["DB_PORT", "DB_PASSWORD"] {
+                let v = env_value(edit, key);
+                assert!(env.contains(&format!("={v}\n")), "{db:?}: {key}={v} not in .env.example");
+            }
+        }
+    }
+
+    #[test]
+    fn dotnet_gets_connection_string() {
+        let plan = build_plan(&config(None, Some(Backend::Dotnet), Some(Database::Postgres)), Path::new("."));
+        let e = edits(&plan);
+        assert_eq!(e.len(), 1);
+        assert_eq!(e[0].0, "backend/appsettings.Development.json");
+        let Edit::SetJson { pointer, value } = e[0].1 else { panic!() };
+        assert_eq!(pointer, "/ConnectionStrings/Default");
+        assert_eq!(value, "Host=127.0.0.1;Port=5432;Database=shop;Username=app;Password=change_me");
+    }
+
+    #[test]
+    fn nextjs_and_dotnet_are_connected() {
+        let plan = build_plan(&config(Some(Frontend::NextJs), Some(Backend::Dotnet), None), Path::new("."));
+        let paths: Vec<_> = edits(&plan).into_iter().map(|(p, _)| p).collect();
+        assert_eq!(
+            paths,
+            [
+                "backend/Properties/launchSettings.json",
+                "backend/Properties/launchSettings.json",
+                "backend/Program.cs",
+                "backend/Program.cs",
+                "frontend/.gitignore",
+            ]
+        );
+        let env = file(&plan, "frontend/.env.development");
+        assert!(env.contains("NEXT_PUBLIC_API_URL=http://localhost:8000\n"));
+        let readme = file(&plan, "README.md");
+        assert!(readme.contains("## How the parts are connected"));
+        assert!(readme.contains("CORS requests from http://localhost:3000"));
+    }
+
+    #[test]
+    fn nextjs_and_laravel_installs_api_routes() {
+        let plan = build_plan(&config(Some(Frontend::NextJs), Some(Backend::Laravel), None), Path::new("."));
+        let artisan = plan.steps.iter().find_map(|s| match s {
+            Step::Run { program: "php", args, cwd, .. } => Some((args, cwd)),
+            _ => None,
+        });
+        let (args, cwd) = artisan.expect("install:api step");
+        assert_eq!(args[..2], ["artisan".to_string(), "install:api".to_string()]);
+        assert_eq!(cwd, Path::new("backend"));
+    }
+
+    #[test]
+    fn single_component_has_no_wiring() {
+        for c in [
+            config(Some(Frontend::NextJs), None, None),
+            config(None, Some(Backend::Dotnet), None),
+            config(Some(Frontend::NextJs), None, Some(Database::Postgres)),
+        ] {
+            let plan = build_plan(&c, Path::new("."));
+            assert!(edits(&plan).is_empty(), "{c:?}");
+            assert!(!file(&plan, "README.md").contains("How the parts are connected"));
+        }
+    }
+
+    #[test]
+    fn wiring_runs_after_apps_exist() {
+        let plan = build_plan(
+            &config(Some(Frontend::NextJs), Some(Backend::Dotnet), Some(Database::Mysql)),
+            Path::new("."),
+        );
+        let last_init = plan.steps.iter().rposition(|s| matches!(s, Step::Run { program: "dotnet" | "npx", .. })).unwrap();
+        let first_edit = plan.steps.iter().position(|s| matches!(s, Step::Edit { .. })).unwrap();
+        assert!(last_init < first_edit);
     }
 
     #[test]
@@ -292,7 +438,7 @@ mod tests {
             "| Database | PostgreSQL |",
             "cp .env.example .env",
             "docker compose up -d",
-            "DB_CONNECTION=pgsql",
+            "`DB_CONNECTION=pgsql`",
             "php artisan serve",
             "docs/README.md",
         ] {

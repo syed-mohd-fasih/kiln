@@ -8,6 +8,8 @@
 use std::fmt;
 use std::path::PathBuf;
 
+use crate::edit::Edit;
+
 /// An external program the plan needs, and which component needs it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolRequirement {
@@ -27,6 +29,9 @@ pub enum Step {
     /// Write a new file. `path` is relative to the project root. Never
     /// overwrites: the executor fails if the file already exists.
     Write { path: PathBuf, contents: String },
+    /// Change a file that an earlier step created (e.g. a framework's .env).
+    /// The file must exist; the edit fails rather than half-applying.
+    Edit { path: PathBuf, edit: Edit },
 }
 
 impl Step {
@@ -37,6 +42,18 @@ impl Step {
             args: args.iter().map(|a| a.to_string()).collect(),
             cwd: PathBuf::new(),
         }
+    }
+
+    /// Run in `dir` (relative to the project root) instead of the root.
+    pub fn in_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        if let Step::Run { cwd, .. } = &mut self {
+            *cwd = dir.into();
+        }
+        self
+    }
+
+    pub fn edit(path: impl Into<PathBuf>, edit: Edit) -> Self {
+        Step::Edit { path: path.into(), edit }
     }
 
     pub fn write(path: impl Into<PathBuf>, contents: impl Into<String>) -> Self {
@@ -57,6 +74,7 @@ impl fmt::Display for Step {
                 ..
             } => write!(f, "{description}: {program} {}", args.join(" ")),
             Step::Write { path, .. } => write!(f, "write {}", path.display()),
+            Step::Edit { path, edit } => write!(f, "edit {}: {edit}", path.display()),
         }
     }
 }

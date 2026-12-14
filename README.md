@@ -46,6 +46,18 @@ shop/
 └── README.md
 ```
 
+When several components are selected, Kiln connects them:
+
+- **Frontend + backend:** the backend serves its API on `http://localhost:8000`
+  and accepts requests from the frontend (Laravel: `php artisan install:api`;
+  ASP.NET Core: a fixed port and a CORS policy). The frontend gets
+  `NEXT_PUBLIC_API_URL` in a committed `frontend/.env.development`.
+- **Backend + database:** Laravel's `.env` and `.env.example` get the `DB_*`
+  values. ASP.NET Core gets a `Default` connection string in
+  `appsettings.Development.json`.
+
+What was configured is listed in the generated project's README.
+
 Databases are configuration only: Kiln never pulls images or starts containers.
 `cp .env.example .env && docker compose up -d` starts the database. Ports are
 bound to `127.0.0.1`.
@@ -87,11 +99,15 @@ src/
 ├── config.rs       project name validation, prompting, config resolution
 ├── plan.rs         Plan / Step: the data that describes a run
 ├── scaffold.rs     builds the Plan; generates README, docs, .gitignore
+├── edit.rs         targeted edits to generated files (.env keys, JSON values, anchored inserts)
 ├── exec.rs         preflight checks, executes a Plan, rollback
+├── update.rs       `kiln update`
 └── providers/      one module per technology
 ```
 
 Providers don't perform any I/O. They return `Step`s (run a command, or write
 a file) and `exec` carries them out. To add a framework, add an enum variant
 in `providers/mod.rs` and a module that implements `AppProvider` (or
-`DatabaseProvider`).
+`DatabaseProvider`). Connecting components goes through `AppProvider`'s
+optional hooks (`serve_api`, `use_api`, `connect_database`). Each provider
+edits only its own files, and `scaffold::wiring` decides which pairs to connect.

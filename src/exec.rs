@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result, anyhow, bail};
 
+use crate::edit::Edit;
 use crate::plan::{Plan, Step};
 
 /// Set by the Ctrl-C handler. Checked between steps; the running child
@@ -115,6 +116,11 @@ fn run_steps(plan: &Plan, runner: &mut dyn Runner) -> Result<()> {
                     bail!("interrupted during: {description}");
                 }
             }
+            Step::Edit { path, edit } => {
+                println!("==> [{}/{total}] Edit {}", i + 1, path.display());
+                edit_existing(&plan.root.join(path), edit)
+                    .with_context(|| format!("step failed: edit {} ({edit})", path.display()))?;
+            }
             Step::Write { path, contents } => {
                 println!("==> [{}/{total}] Write {}", i + 1, path.display());
                 write_new(&plan.root.join(path), contents)
@@ -122,6 +128,13 @@ fn run_steps(plan: &Plan, runner: &mut dyn Runner) -> Result<()> {
             }
         }
     }
+    Ok(())
+}
+
+fn edit_existing(path: &Path, edit: &Edit) -> Result<()> {
+    let input = fs::read_to_string(path)
+        .with_context(|| format!("expected {} to exist", path.display()))?;
+    fs::write(path, edit.apply(&input)?)?;
     Ok(())
 }
 
@@ -298,6 +311,40 @@ mod tests {
         let err = execute(&p, &mut runner, &CLEAN).unwrap_err();
         assert!(format!("{err:#}").contains("write README.md"));
         assert!(!root.exists());
+    }
+
+    #[test]
+    fn edits_apply_to_existing_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("shop");
+        let mut p = plan(root.clone());
+        p.steps.insert(2, Step::edit("README.md", Edit::Append("more\n".into())));
+        let mut runner = FakeRunner { installed: vec!["npx", "git"], ..Default::default() };
+        execute(&p, &mut runner, &CLEAN).unwrap();
+        assert_eq!(fs::read_to_string(root.join("README.md")).unwrap(), "# hi\nmore\n");
+    }
+
+    #[test]
+    fn edit_of_missing_file_fails_and_rolls_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("shop");
+        let mut p = plan(root.clone());
+        p.steps.insert(1, Step::edit("frontend/missing.json", Edit::Append("x".into())));
+        let mut runner = FakeRunner { installed: vec!["npx", "git"], ..Default::default() };
+        let err = execute(&p, &mut runner, &CLEAN).unwrap_err();
+        assert!(format!("{err:#}").contains("edit frontend/missing.json"), "{err:#}");
+        assert!(!root.exists());
+    }
+
+    #[test]
+    fn run_steps_use_their_working_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("shop");
+        let mut p = plan(root.clone());
+        p.steps.insert(1, Step::run("Artisan", "npx", &["noop"]).in_dir("frontend"));
+        let mut runner = FakeRunner { installed: vec!["npx", "git"], ..Default::default() };
+        execute(&p, &mut runner, &CLEAN).unwrap();
+        assert_eq!(runner.calls[1].2, root.join("frontend"));
     }
 
     #[test]

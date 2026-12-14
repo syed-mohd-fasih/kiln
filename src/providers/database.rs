@@ -15,8 +15,14 @@ pub trait DatabaseProvider {
     fn env_example(&self, project: &ProjectName) -> String;
     /// Markdown for the README: how to connect, plus any caveats.
     fn connection_notes(&self) -> &'static str;
-    /// Value for Laravel's `DB_CONNECTION`.
-    fn laravel_driver(&self) -> &'static str;
+    /// Default port and placeholder credentials, as written to .env.example.
+    fn defaults(&self) -> Defaults;
+}
+
+pub struct Defaults {
+    pub port: u16,
+    pub username: &'static str,
+    pub password: &'static str,
 }
 
 /// Full `compose.yaml` for the project.
@@ -61,13 +67,14 @@ impl DatabaseProvider for Postgres {
     }
 
     fn env_example(&self, project: &ProjectName) -> String {
+        let d = self.defaults();
         format!(
             "# PostgreSQL (used by compose.yaml)\n\
              POSTGRES_DB={}\n\
-             POSTGRES_USER=app\n\
-             POSTGRES_PASSWORD=change_me\n\
-             POSTGRES_PORT=5432\n",
-            project.db_name()
+             POSTGRES_USER={}\n\
+             POSTGRES_PASSWORD={}\n\
+             POSTGRES_PORT={}\n",
+            project.db_name(), d.username, d.password, d.port
         )
     }
 
@@ -75,8 +82,8 @@ impl DatabaseProvider for Postgres {
         "Connect to `127.0.0.1:$POSTGRES_PORT` using `POSTGRES_DB`, `POSTGRES_USER` and `POSTGRES_PASSWORD` from `.env`.\n"
     }
 
-    fn laravel_driver(&self) -> &'static str {
-        "pgsql"
+    fn defaults(&self) -> Defaults {
+        Defaults { port: 5432, username: "app", password: "change_me" }
     }
 }
 
@@ -106,14 +113,15 @@ impl DatabaseProvider for Mysql {
     }
 
     fn env_example(&self, project: &ProjectName) -> String {
+        let d = self.defaults();
         format!(
             "# MySQL (used by compose.yaml)\n\
              MYSQL_DATABASE={}\n\
-             MYSQL_USER=app\n\
-             MYSQL_PASSWORD=change_me\n\
+             MYSQL_USER={}\n\
+             MYSQL_PASSWORD={}\n\
              MYSQL_ROOT_PASSWORD=change_me_too\n\
-             MYSQL_PORT=3306\n",
-            project.db_name()
+             MYSQL_PORT={}\n",
+            project.db_name(), d.username, d.password, d.port
         )
     }
 
@@ -121,8 +129,8 @@ impl DatabaseProvider for Mysql {
         "Connect to `127.0.0.1:$MYSQL_PORT` using `MYSQL_DATABASE`, `MYSQL_USER` and `MYSQL_PASSWORD` from `.env`.\n"
     }
 
-    fn laravel_driver(&self) -> &'static str {
-        "mysql"
+    fn defaults(&self) -> Defaults {
+        Defaults { port: 3306, username: "app", password: "change_me" }
     }
 }
 
@@ -151,15 +159,18 @@ impl DatabaseProvider for SqlServer {
     }
 
     fn env_example(&self, _project: &ProjectName) -> String {
+        let d = self.defaults();
         // The EULA is deliberately not pre-accepted on the user's behalf.
-        "# Microsoft SQL Server (used by compose.yaml)\n\
-         # Set to Y once you have read and accepted the EULA: https://go.microsoft.com/fwlink/?linkid=857698\n\
-         MSSQL_ACCEPT_EULA=\n\
-         # Must be at least 8 characters with upper, lower, digit and symbol, or the server will not start.\n\
-         MSSQL_SA_PASSWORD=Change_me_123\n\
-         MSSQL_PID=Developer\n\
-         MSSQL_PORT=1433\n"
-            .to_string()
+        format!(
+            "# Microsoft SQL Server (used by compose.yaml)\n\
+             # Set to Y once you have read and accepted the EULA: https://go.microsoft.com/fwlink/?linkid=857698\n\
+             MSSQL_ACCEPT_EULA=\n\
+             # Must be at least 8 characters with upper, lower, digit and symbol, or the server will not start.\n\
+             MSSQL_SA_PASSWORD={}\n\
+             MSSQL_PID=Developer\n\
+             MSSQL_PORT={}\n",
+            d.password, d.port
+        )
     }
 
     fn connection_notes(&self) -> &'static str {
@@ -168,7 +179,8 @@ impl DatabaseProvider for SqlServer {
          The image is x86-64 only.\n"
     }
 
-    fn laravel_driver(&self) -> &'static str {
-        "sqlsrv"
+    fn defaults(&self) -> Defaults {
+        // SQL Server rejects weak sa passwords, so the placeholder is complex.
+        Defaults { port: 1433, username: "sa", password: "Change_me_123" }
     }
 }

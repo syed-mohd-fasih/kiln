@@ -1,9 +1,11 @@
 mod cli;
 mod config;
+mod edit;
 mod exec;
 mod plan;
 mod providers;
 mod scaffold;
+mod update;
 
 use std::io::IsTerminal;
 use std::process::ExitCode;
@@ -20,6 +22,7 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     let result = match cli.command {
         Command::New(args) => new(args),
+        Command::Update(args) => update::run(args.check),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

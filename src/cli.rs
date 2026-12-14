@@ -16,6 +16,15 @@ pub struct Cli {
 pub enum Command {
     /// Create a new project
     New(NewArgs),
+    /// Update Kiln to the latest release
+    Update(UpdateArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct UpdateArgs {
+    /// Only check whether a newer version exists
+    #[arg(long)]
+    pub check: bool,
 }
 
 #[derive(Debug, Args)]
@@ -86,6 +95,7 @@ mod tests {
         argv.extend_from_slice(args);
         Cli::try_parse_from(argv).map(|cli| match cli.command {
             Command::New(a) => a,
+            Command::Update(_) => unreachable!(),
         })
     }
 
@@ -125,6 +135,12 @@ mod tests {
     #[test]
     fn requires_name() {
         assert!(parse(&[]).is_err());
+    }
+
+    #[test]
+    fn parses_update() {
+        let cli = Cli::try_parse_from(["kiln", "update", "--check"]).unwrap();
+        assert!(matches!(cli.command, Command::Update(UpdateArgs { check: true })));
     }
 
     #[test]

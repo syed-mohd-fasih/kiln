@@ -15,6 +15,8 @@ use crate::edit::Edit;
 pub struct ToolRequirement {
     pub program: &'static str,
     pub needed_by: &'static str,
+    /// Minimum `x.y[.z]` version, if the component needs one.
+    pub min_version: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,7 +55,10 @@ impl Step {
     }
 
     pub fn edit(path: impl Into<PathBuf>, edit: Edit) -> Self {
-        Step::Edit { path: path.into(), edit }
+        Step::Edit {
+            path: path.into(),
+            edit,
+        }
     }
 
     pub fn write(path: impl Into<PathBuf>, contents: impl Into<String>) -> Self {
@@ -84,14 +89,75 @@ pub struct Plan {
     /// The directory that will be created. Must not exist yet.
     pub root: PathBuf,
     pub tools: Vec<ToolRequirement>,
+    /// Independent sequences (one per application) that run in parallel.
+    pub lanes: Vec<Lane>,
+    /// Steps that run in order once every lane has finished.
+    pub steps: Vec<Step>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Lane {
+    /// Short label shown next to its progress, e.g. "frontend".
+    pub label: String,
     pub steps: Vec<Step>,
 }
 
 impl Plan {
-    pub fn require(&mut self, program: &'static str, needed_by: &'static str) {
-        let req = ToolRequirement { program, needed_by };
-        if !self.tools.contains(&req) {
-            self.tools.push(req);
+    pub fn new(root: PathBuf) -> Self {
+        Plan {
+            root,
+            tools: Vec::new(),
+            lanes: Vec::new(),
+            steps: Vec::new(),
         }
+    }
+
+    /// Every step in execution order (lanes first, then the rest).
+    pub fn all_steps(&self) -> impl Iterator<Item = &Step> {
+        self.lanes.iter().flat_map(|l| &l.steps).chain(&self.steps)
+    }
+
+    /// Add a required tool. A tool needed by several components is listed
+    /// once, with the strictest minimum version.
+    pub fn require(
+        &mut self,
+        program: &'static str,
+        needed_by: &'static str,
+        min_version: Option<String>,
+    ) {
+        if let Some(existing) = self.tools.iter_mut().find(|t| t.program == program) {
+            let stricter = match (&existing.min_version, &min_version) {
+                (Some(a), Some(b)) => crate::version::parse(b) > crate::version::parse(a),
+                (None, Some(_)) => true,
+                _ => false,
+            };
+            if stricter {
+                existing.min_version = min_version;
+                existing.needed_by = needed_by;
+            }
+            return;
+        }
+        self.tools.push(ToolRequirement {
+            program,
+            needed_by,
+            min_version,
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn require_dedupes_and_keeps_strictest_minimum() {
+        let mut p = Plan::new(PathBuf::new());
+        p.require("node", "A", None);
+        p.require("node", "B", Some("18".into()));
+        p.require("node", "C", Some("20.9".into()));
+        p.require("node", "D", Some("16".into()));
+        assert_eq!(p.tools.len(), 1);
+        assert_eq!(p.tools[0].min_version.as_deref(), Some("20.9"));
+        assert_eq!(p.tools[0].needed_by, "C");
     }
 }

@@ -25,8 +25,15 @@ pub enum Edit {
 }
 
 impl Edit {
-    pub fn set_env<K: Into<String>, V: Into<String>>(pairs: impl IntoIterator<Item = (K, V)>) -> Self {
-        Edit::SetEnv(pairs.into_iter().map(|(k, v)| (k.into(), v.into())).collect())
+    pub fn set_env<K: Into<String>, V: Into<String>>(
+        pairs: impl IntoIterator<Item = (K, V)>,
+    ) -> Self {
+        Edit::SetEnv(
+            pairs
+                .into_iter()
+                .map(|(k, v)| (k.into(), v.into()))
+                .collect(),
+        )
     }
 
     pub fn apply(&self, input: &str) -> Result<String> {
@@ -97,7 +104,9 @@ fn set_json(input: &str, pointer: &str, value: Value) -> Result<String> {
         let Value::Object(map) = node else {
             bail!("cannot set {pointer}: `{key}` is inside a non-object");
         };
-        node = map.entry(key.to_string()).or_insert_with(|| Value::Object(Default::default()));
+        node = map
+            .entry(key.to_string())
+            .or_insert_with(|| Value::Object(Default::default()));
     }
     let Value::Object(map) = node else {
         bail!("cannot set {pointer}: parent is not an object");
@@ -185,7 +194,8 @@ mod tests {
 
     #[test]
     fn set_json_creates_path_and_keeps_order_and_bom() {
-        let input = "\u{feff}{\n  \"Logging\": { \"LogLevel\": { \"Default\": \"Information\" } }\n}";
+        let input =
+            "\u{feff}{\n  \"Logging\": { \"LogLevel\": { \"Default\": \"Information\" } }\n}";
         let edit = Edit::SetJson {
             pointer: "/ConnectionStrings/Default".into(),
             value: json!("Host=x"),
@@ -200,36 +210,63 @@ mod tests {
 
     #[test]
     fn set_json_overwrites_existing_value() {
-        let edit = Edit::SetJson { pointer: "/profiles/http/url".into(), value: json!("b") };
-        let out = edit.apply(r#"{"profiles":{"http":{"url":"a","x":1}}}"#).unwrap();
+        let edit = Edit::SetJson {
+            pointer: "/profiles/http/url".into(),
+            value: json!("b"),
+        };
+        let out = edit
+            .apply(r#"{"profiles":{"http":{"url":"a","x":1}}}"#)
+            .unwrap();
         let v: Value = serde_json::from_str(&out).unwrap();
         assert_eq!(v, json!({"profiles": {"http": {"url": "b", "x": 1}}}));
     }
 
     #[test]
     fn set_json_rejects_non_object_parent_and_bad_json() {
-        let edit = Edit::SetJson { pointer: "/a/b".into(), value: json!(1) };
+        let edit = Edit::SetJson {
+            pointer: "/a/b".into(),
+            value: json!(1),
+        };
         assert!(edit.apply(r#"{"a": 5}"#).is_err());
         assert!(edit.apply("not json").is_err());
     }
 
     #[test]
     fn insert_after_anchor_line() {
-        let edit = Edit::InsertAfter { anchor: "var app = builder.Build();".into(), text: "app.UseCors();".into() };
+        let edit = Edit::InsertAfter {
+            anchor: "var app = builder.Build();".into(),
+            text: "app.UseCors();".into(),
+        };
         let out = edit.apply("a\nvar app = builder.Build();\nb\n").unwrap();
         assert_eq!(out, "a\nvar app = builder.Build();\napp.UseCors();\nb\n");
     }
 
     #[test]
     fn insert_after_requires_exactly_one_anchor() {
-        let edit = Edit::InsertAfter { anchor: "X".into(), text: "y".into() };
-        assert!(edit.apply("nothing here\n").unwrap_err().to_string().contains("not there"));
-        assert!(edit.apply("X\nX\n").unwrap_err().to_string().contains("2 times"));
+        let edit = Edit::InsertAfter {
+            anchor: "X".into(),
+            text: "y".into(),
+        };
+        assert!(
+            edit.apply("nothing here\n")
+                .unwrap_err()
+                .to_string()
+                .contains("not there")
+        );
+        assert!(
+            edit.apply("X\nX\n")
+                .unwrap_err()
+                .to_string()
+                .contains("2 times")
+        );
     }
 
     #[test]
     fn insert_after_last_line_without_newline() {
-        let edit = Edit::InsertAfter { anchor: "end".into(), text: "more\n".into() };
+        let edit = Edit::InsertAfter {
+            anchor: "end".into(),
+            text: "more\n".into(),
+        };
         assert_eq!(edit.apply("end").unwrap(), "end\nmore\n");
     }
 

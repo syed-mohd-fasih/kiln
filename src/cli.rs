@@ -6,7 +6,11 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use crate::providers::{Backend, Database, Frontend};
 
 #[derive(Debug, Parser)]
-#[command(name = "kiln", version, about = "Compose new projects from native framework tooling")]
+#[command(
+    name = "kiln",
+    version,
+    about = "Compose new projects from native framework tooling"
+)]
 pub struct Cli {
     #[command(subcommand)]
     pub command: Command,
@@ -35,7 +39,8 @@ With --yes, or when stdin is not a terminal, missing selections mean \"none\".
 Examples:
   kiln new shop --frontend nextjs --backend laravel --database postgres
   kiln new api --backend dotnet --yes
-  kiln new site --frontend nextjs --backend none --database none")]
+  kiln new site --frontend nextjs --backend none --database none
+  kiln new shop --recipe stack.toml")]
 pub struct NewArgs {
     /// Project name; also the directory to create
     pub name: String,
@@ -60,9 +65,17 @@ pub struct NewArgs {
     #[arg(long)]
     pub dry_run: bool,
 
+    /// Show the output of every tool as it runs (runs apps one at a time)
+    #[arg(short, long)]
+    pub verbose: bool,
+
     /// Keep the partially created project if something fails
     #[arg(long)]
     pub keep_on_failure: bool,
+
+    /// Read the stack (and provider options) from a recipe file; flags override it
+    #[arg(long, value_name = "FILE")]
+    pub recipe: Option<PathBuf>,
 
     /// Directory to create the project in
     #[arg(long, value_name = "DIR", default_value = ".")]
@@ -101,7 +114,16 @@ mod tests {
 
     #[test]
     fn parses_full_selection() {
-        let a = parse(&["shop", "--frontend", "nextjs", "--backend", "laravel", "--database", "postgres"]).unwrap();
+        let a = parse(&[
+            "shop",
+            "--frontend",
+            "nextjs",
+            "--backend",
+            "laravel",
+            "--database",
+            "postgres",
+        ])
+        .unwrap();
         assert_eq!(a.name, "shop");
         assert_eq!(a.frontend, Some(Choice(Some(Frontend::NextJs))));
         assert_eq!(a.backend, Some(Choice(Some(Backend::Laravel))));
@@ -140,7 +162,10 @@ mod tests {
     #[test]
     fn parses_update() {
         let cli = Cli::try_parse_from(["kiln", "update", "--check"]).unwrap();
-        assert!(matches!(cli.command, Command::Update(UpdateArgs { check: true })));
+        assert!(matches!(
+            cli.command,
+            Command::Update(UpdateArgs { check: true })
+        ));
     }
 
     #[test]

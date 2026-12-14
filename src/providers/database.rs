@@ -74,7 +74,10 @@ impl DatabaseProvider for Postgres {
              POSTGRES_USER={}\n\
              POSTGRES_PASSWORD={}\n\
              POSTGRES_PORT={}\n",
-            project.db_name(), d.username, d.password, d.port
+            project.db_name(),
+            d.username,
+            d.password,
+            d.port
         )
     }
 
@@ -83,7 +86,11 @@ impl DatabaseProvider for Postgres {
     }
 
     fn defaults(&self) -> Defaults {
-        Defaults { port: 5432, username: "app", password: "change_me" }
+        Defaults {
+            port: 5432,
+            username: "app",
+            password: "change_me",
+        }
     }
 }
 
@@ -121,7 +128,10 @@ impl DatabaseProvider for Mysql {
              MYSQL_PASSWORD={}\n\
              MYSQL_ROOT_PASSWORD=change_me_too\n\
              MYSQL_PORT={}\n",
-            project.db_name(), d.username, d.password, d.port
+            project.db_name(),
+            d.username,
+            d.password,
+            d.port
         )
     }
 
@@ -130,7 +140,11 @@ impl DatabaseProvider for Mysql {
     }
 
     fn defaults(&self) -> Defaults {
-        Defaults { port: 3306, username: "app", password: "change_me" }
+        Defaults {
+            port: 3306,
+            username: "app",
+            password: "change_me",
+        }
     }
 }
 
@@ -181,6 +195,10 @@ impl DatabaseProvider for SqlServer {
 
     fn defaults(&self) -> Defaults {
         // SQL Server rejects weak sa passwords, so the placeholder is complex.
-        Defaults { port: 1433, username: "sa", password: "Change_me_123" }
+        Defaults {
+            port: 1433,
+            username: "sa",
+            password: "Change_me_123",
+        }
     }
 }

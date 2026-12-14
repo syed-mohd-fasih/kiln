@@ -1,0 +1,80 @@
+# Runs the real scaffolding tools weekly, to catch upstream template changes
+# (moved anchor lines, renamed files, new prompts) before users hit them.
+name: End-to-end
+
+on:
+  schedule:
+    - cron: "0 6 * * 1" # Mondays 06:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  scaffold:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: nextjs + laravel + postgres
+            args: --frontend nextjs --backend laravel --database postgres
+          - name: nextjs + dotnet + mysql
+            args: --frontend nextjs --backend dotnet --database mysql
+          - name: dotnet controllers + sqlserver (recipe)
+            recipe: |
+              backend = "dotnet"
+              database = "sqlserver"
+              [dotnet]
+              controllers = true
+          - name: nextjs javascript, pnpm (recipe)
+            recipe: |
+              frontend = "nextjs"
+              [nextjs]
+              typescript = false
+              tailwind = false
+              package-manager = "pnpm"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.4"
+          tools: composer
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - run: cargo build --release
+
+      - name: Create project
+        env:
+          ARGS: ${{ matrix.args }}
+          RECIPE: ${{ matrix.recipe }}
+        run: |
+          if [ -n "$RECIPE" ]; then
+            printf '%s\n' "$RECIPE" > recipe.toml
+            ./target/release/kiln new app --recipe recipe.toml --yes
+          else
+            ./target/release/kiln new app $ARGS --yes
+          fi
+
+      - name: Check the generated apps build
+        working-directory: app
+        run: |
+          test -d .git && test -f README.md
+          nested=$(find . -path ./.git -prune -o -path '*/node_modules' -prune -o -path '*/vendor' -prune -o -name .git -print)
+          [ -z "$nested" ] || { echo "nested git repositories: $nested"; exit 1; }
+          if [ -f backend/artisan ]; then php backend/artisan route:list; fi
+          if ls backend/*.csproj >/dev/null 2>&1; then dotnet build backend; fi
+          if [ -f frontend/package.json ]; then
+            cd frontend
+            if [ -f pnpm-lock.yaml ]; then pnpm run build; else npm run build; fi
+          fi

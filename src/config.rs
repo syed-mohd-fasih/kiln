@@ -5,7 +5,8 @@ use std::fmt;
 use anyhow::{Result, bail};
 
 use crate::cli::{Choice, NewArgs};
-use crate::providers::{Backend, Database, Frontend};
+use crate::providers::{AppProvider, Backend, Database, Frontend, Options};
+use crate::recipe::Recipe;
 
 /// A project name that is safe to use as a directory name and to derive
 /// package, namespace and database names from.
@@ -77,6 +78,17 @@ pub struct ProjectConfig {
     pub frontend: Option<Frontend>,
     pub backend: Option<Backend>,
     pub database: Option<Database>,
+    pub options: Options,
+}
+
+impl ProjectConfig {
+    pub fn frontend_provider(&self) -> Option<&dyn AppProvider> {
+        self.frontend.map(|f| f.provider(&self.options))
+    }
+
+    pub fn backend_provider(&self) -> Option<&dyn AppProvider> {
+        self.backend.map(|b| b.provider(&self.options))
+    }
 }
 
 /// Asks the user to pick one of `options`, returning its index.
@@ -84,23 +96,59 @@ pub trait Prompter {
     fn select(&mut self, question: &str, options: &[&str]) -> Result<usize>;
 }
 
-/// Resolve the final configuration. With `prompter` set, any component not
-/// given on the command line is asked for; without it, it is left out.
-pub fn resolve(args: &NewArgs, mut prompter: Option<&mut dyn Prompter>) -> Result<ProjectConfig> {
+/// Resolve the final configuration. Command-line flags win over the recipe.
+/// Without a recipe and with `prompter` set, a component given nowhere is
+/// asked for; otherwise it is left out (a recipe is a complete description).
+pub fn resolve(
+    args: &NewArgs,
+    recipe: Option<&Recipe>,
+    mut prompter: Option<&mut dyn Prompter>,
+) -> Result<ProjectConfig> {
     let name = ProjectName::parse(&args.name)?;
 
-    let frontend = pick(args.frontend, &mut prompter, "Frontend?", &[
-        ("Next.js", Frontend::NextJs),
-    ])?;
-    let backend = pick(args.backend, &mut prompter, "Backend?", &[
-        ("Laravel", Backend::Laravel),
-        ("ASP.NET Core", Backend::Dotnet),
-    ])?;
-    let database = pick(args.database, &mut prompter, "Database?", &[
-        ("PostgreSQL", Database::Postgres),
-        ("MySQL", Database::Mysql),
-        ("Microsoft SQL Server", Database::SqlServer),
-    ])?;
+    let (frontend_given, backend_given, database_given, options) = match recipe {
+        Some(r) => {
+            prompter = None;
+            (
+                args.frontend.or(r.frontend()?),
+                args.backend.or(r.backend()?),
+                args.database.or(r.database()?),
+                r.options(),
+            )
+        }
+        None => (
+            args.frontend,
+            args.backend,
+            args.database,
+            Options::default(),
+        ),
+    };
+
+    let frontend = pick(
+        frontend_given,
+        &mut prompter,
+        "Frontend?",
+        &[("Next.js", Frontend::NextJs)],
+    )?;
+    let backend = pick(
+        backend_given,
+        &mut prompter,
+        "Backend?",
+        &[
+            ("Laravel", Backend::Laravel),
+            ("ASP.NET Core", Backend::Dotnet),
+        ],
+    )?;
+    let database = pick(
+        database_given,
+        &mut prompter,
+        "Database?",
+        &[
+            ("PostgreSQL", Database::Postgres),
+            ("MySQL", Database::Mysql),
+            ("Microsoft SQL Server", Database::SqlServer),
+        ],
+    )?;
 
     if frontend.is_none() && backend.is_none() && database.is_none() {
         bail!(
@@ -109,7 +157,27 @@ pub fn resolve(args: &NewArgs, mut prompter: Option<&mut dyn Prompter>) -> Resul
         );
     }
 
-    Ok(ProjectConfig { name, frontend, backend, database })
+    if let Some(r) = recipe {
+        let used = [
+            frontend.map(Frontend::options_key),
+            backend.map(Backend::options_key),
+        ];
+        for table in r.option_tables() {
+            if !used.contains(&Some(table)) {
+                eprintln!(
+                    "warning: recipe has [{table}] options, but {table} is not selected; ignoring them"
+                );
+            }
+        }
+    }
+
+    Ok(ProjectConfig {
+        name,
+        frontend,
+        backend,
+        database,
+        options,
+    })
 }
 
 fn pick<T: Copy>(
@@ -162,8 +230,10 @@ mod tests {
             database: None,
             yes: false,
             dry_run: false,
+            verbose: false,
             keep_on_failure: false,
             path: PathBuf::from("."),
+            recipe: None,
         }
     }
 
@@ -193,10 +263,13 @@ mod tests {
     fn invalid_names() {
         let long = "a".repeat(65);
         for name in [
-            "", "1shop", "-shop", "shop-", "my shop", "../etc", "a/b", "a\\b", ".", "..",
-            "shöp", "shop.", &long,
+            "", "1shop", "-shop", "shop-", "my shop", "../etc", "a/b", "a\\b", ".", "..", "shöp",
+            "shop.", &long,
         ] {
-            assert!(ProjectName::parse(name).is_err(), "{name:?} should be rejected");
+            assert!(
+                ProjectName::parse(name).is_err(),
+                "{name:?} should be rejected"
+            );
         }
     }
 
@@ -212,7 +285,7 @@ mod tests {
     fn non_interactive_uses_flags_and_defaults_to_none() {
         let mut a = args("api");
         a.backend = Some(Choice(Some(Backend::Laravel)));
-        let c = resolve(&a, None).unwrap();
+        let c = resolve(&a, None, None).unwrap();
         assert_eq!(c.frontend, None);
         assert_eq!(c.backend, Some(Backend::Laravel));
         assert_eq!(c.database, None);
@@ -220,14 +293,17 @@ mod tests {
 
     #[test]
     fn non_interactive_with_nothing_selected_fails() {
-        let err = resolve(&args("x"), None).unwrap_err();
+        let err = resolve(&args("x"), None, None).unwrap_err();
         assert!(err.to_string().contains("nothing to create"));
     }
 
     #[test]
     fn invalid_name_fails_before_prompting() {
-        let mut p = Scripted { answers: vec![], asked: vec![] };
-        assert!(resolve(&args("bad name"), Some(&mut p)).is_err());
+        let mut p = Scripted {
+            answers: vec![],
+            asked: vec![],
+        };
+        assert!(resolve(&args("bad name"), None, Some(&mut p)).is_err());
         assert!(p.asked.is_empty());
     }
 
@@ -237,8 +313,11 @@ mod tests {
         a.frontend = Some(Choice(Some(Frontend::NextJs)));
         a.database = Some(Choice(None)); // explicit none: no prompt
         // Backend prompt: index 1 = ASP.NET Core.
-        let mut p = Scripted { answers: vec![1], asked: vec![] };
-        let c = resolve(&a, Some(&mut p)).unwrap();
+        let mut p = Scripted {
+            answers: vec![1],
+            asked: vec![],
+        };
+        let c = resolve(&a, None, Some(&mut p)).unwrap();
         assert_eq!(p.asked, ["Backend?"]);
         assert_eq!(c.frontend, Some(Frontend::NextJs));
         assert_eq!(c.backend, Some(Backend::Dotnet));
@@ -246,11 +325,43 @@ mod tests {
     }
 
     #[test]
+    fn recipe_fills_selections_without_prompting() {
+        let recipe = Recipe::parse("backend = \"dotnet\"\n[dotnet]\ncontrollers = true").unwrap();
+        let mut p = Scripted {
+            answers: vec![],
+            asked: vec![],
+        };
+        let c = resolve(&args("api"), Some(&recipe), Some(&mut p)).unwrap();
+        assert!(p.asked.is_empty(), "recipes never prompt");
+        assert_eq!(
+            (c.frontend, c.backend, c.database),
+            (None, Some(Backend::Dotnet), None)
+        );
+        assert!(c.options.dotnet.controllers);
+    }
+
+    #[test]
+    fn flags_override_recipe() {
+        let recipe = Recipe::parse("backend = \"dotnet\"\ndatabase = \"mysql\"").unwrap();
+        let mut a = args("api");
+        a.backend = Some(Choice(Some(Backend::Laravel)));
+        a.database = Some(Choice(None));
+        let c = resolve(&a, Some(&recipe), None).unwrap();
+        assert_eq!((c.backend, c.database), (Some(Backend::Laravel), None));
+    }
+
+    #[test]
     fn interactive_none_option() {
         // Frontend: None (index 1), backend: Laravel, database: None (index 3).
-        let mut p = Scripted { answers: vec![1, 0, 3], asked: vec![] };
-        let c = resolve(&args("api"), Some(&mut p)).unwrap();
+        let mut p = Scripted {
+            answers: vec![1, 0, 3],
+            asked: vec![],
+        };
+        let c = resolve(&args("api"), None, Some(&mut p)).unwrap();
         assert_eq!(p.asked, ["Frontend?", "Backend?", "Database?"]);
-        assert_eq!((c.frontend, c.backend, c.database), (None, Some(Backend::Laravel), None));
+        assert_eq!(
+            (c.frontend, c.backend, c.database),
+            (None, Some(Backend::Laravel), None)
+        );
     }
 }

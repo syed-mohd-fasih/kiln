@@ -36,7 +36,9 @@ pub fn run(check_only: bool) -> Result<()> {
 
     let exe = std::env::current_exe().context("could not locate the running executable")?;
     let install = if updater.load_receipt().is_ok()
-        && updater.check_receipt_is_for_this_executable().unwrap_or(false)
+        && updater
+            .check_receipt_is_for_this_executable()
+            .unwrap_or(false)
     {
         Install::Installer
     } else if is_dev_build(&exe) {
@@ -55,7 +57,10 @@ pub fn run(check_only: bool) -> Result<()> {
     if check_only {
         if updater.is_update_needed_sync().map_err(explain)? {
             let latest = updater.query_new_version_sync().map_err(explain)?;
-            println!("Kiln {} is available. Run `kiln update` to install it.", latest.map_or("?".into(), |v| v.to_string()));
+            println!(
+                "Kiln {} is available. Run `kiln update` to install it.",
+                latest.map_or("?".into(), |v| v.to_string())
+            );
         } else {
             println!("Kiln is up to date.");
         }
@@ -84,7 +89,9 @@ fn latest_version(current: &str) -> Result<Option<Version>> {
     }
     match updater.query_new_version_sync() {
         Ok(v) => Ok(v),
-        Err(AxoupdateError::NoStableReleases { .. } | AxoupdateError::ReleaseNotFound { .. }) => Ok(None),
+        Err(AxoupdateError::NoStableReleases { .. } | AxoupdateError::ReleaseNotFound { .. }) => {
+            Ok(None)
+        }
         Err(e) => Err(explain(e)),
     }
 }
@@ -127,11 +134,15 @@ fn is_dev_build(exe: &Path) -> bool {
         .parent()
         .and_then(Path::file_name)
         .is_some_and(|d| d == "debug" || d == "release");
-    in_profile_dir && exe.components().any(|c| c == Component::Normal("target".as_ref()))
+    in_profile_dir
+        && exe
+            .components()
+            .any(|c| c == Component::Normal("target".as_ref()))
 }
 
 fn explain(err: AxoupdateError) -> anyhow::Error {
-    anyhow::Error::new(err).context("update check failed (set KILN_GITHUB_TOKEN if you are rate limited)")
+    anyhow::Error::new(err)
+        .context("update check failed (set KILN_GITHUB_TOKEN if you are rate limited)")
 }
 
 /// axoupdater only offers this async; run it on a throwaway runtime.
@@ -158,9 +169,13 @@ mod tests {
 
     #[test]
     fn detects_cargo_target_dirs() {
-        assert!(is_dev_build(&PathBuf::from("/home/u/dev/kiln/target/debug/kiln")));
+        assert!(is_dev_build(&PathBuf::from(
+            "/home/u/dev/kiln/target/debug/kiln"
+        )));
         assert!(is_dev_build(&PathBuf::from("/x/target/release/kiln")));
-        assert!(is_dev_build(&PathBuf::from("/x/target/x86_64-unknown-linux-gnu/release/kiln")));
+        assert!(is_dev_build(&PathBuf::from(
+            "/x/target/x86_64-unknown-linux-gnu/release/kiln"
+        )));
         assert!(!is_dev_build(&PathBuf::from("/opt/target/bin/kiln")));
         assert!(!is_dev_build(&PathBuf::from("/home/u/.cargo/bin/kiln")));
         assert!(!is_dev_build(&PathBuf::from("/usr/local/bin/kiln")));
@@ -169,6 +184,10 @@ mod tests {
     #[test]
     fn installer_command_points_at_latest_release() {
         let cmd = installer_command();
-        assert!(cmd.contains("github.com/syed-mohd-fasih/kiln/releases/latest/download/kiln-installer."));
+        assert!(
+            cmd.contains(
+                "github.com/syed-mohd-fasih/kiln/releases/latest/download/kiln-installer."
+            )
+        );
     }
 }

@@ -24,14 +24,58 @@ kiln new api --backend dotnet --database sqlserver
 kiln new site --frontend nextjs        # prompts for backend and database
 kiln new site --frontend nextjs --yes  # no prompts; the rest is left out
 kiln new shop --frontend nextjs --dry-run
+kiln new shop --recipe stack.toml
 ```
 
 | Option | |
 |---|---|
+| `--recipe <file>` | Read the stack and provider options from a recipe (see below). Flags override it. |
 | `--yes`, `-y` | Never prompt. Components not given are left out. Implied when stdin is not a terminal. |
-| `--dry-run` | Print the tools needed and every step, then exit. |
+| `--dry-run` | Check the required tools and print every step, then exit. |
+| `--verbose`, `-v` | Stream each tool's output instead of showing progress. Apps are then created one at a time. |
 | `--path <dir>` | Create the project inside `<dir>` instead of the current directory. |
 | `--keep-on-failure` | Don't delete the partly created project if a step fails. |
+
+The frontend and backend are created in parallel. Each tool's output goes to a
+log file; if a step fails, Kiln shows the end of the log and where to find the
+rest.
+
+### Recipes
+
+A recipe is a TOML file describing a stack, so the same setup can be reused for
+many projects. The project name is not part of it.
+
+```toml
+frontend = "nextjs"     # nextjs | none
+backend = "dotnet"      # laravel | dotnet | none
+database = "postgres"   # postgres | mysql | sqlserver | none
+
+[nextjs]
+package-manager = "pnpm"
+
+[dotnet]
+controllers = true
+```
+
+A component the recipe leaves out is not created, and recipes never prompt.
+Unknown keys and values are errors.
+
+Provider options (all optional):
+
+| Table | Option | Default | |
+|---|---|---|---|
+| `[nextjs]` | `version` | `"16"` | create-next-app version or npm tag |
+| | `package-manager` | `"npm"` | `npm`, `pnpm`, `yarn` or `bun` |
+| | `typescript` | `true` | `false` for JavaScript |
+| | `tailwind` | `true` | |
+| | `src-dir` | `true` | |
+| `[laravel]` | `version` | `"^13.0"` | Composer constraint for `laravel/laravel` |
+| `[dotnet]` | `framework` | `"net10.0"` | Target framework |
+| | `controllers` | `false` | Controllers instead of minimal APIs |
+| | `openapi` | `true` | |
+
+Versions are pinned to releases Kiln is tested against, because Kiln edits some
+generated files and needs to know their shape. Override them at your own risk.
 
 ### What gets generated
 
@@ -66,12 +110,13 @@ bound to `127.0.0.1`.
 
 | Component | Needs on PATH |
 |---|---|
-| Next.js | `node`, `npx` |
-| Laravel | `php`, `composer` |
-| ASP.NET Core | `dotnet` |
+| Next.js | `node` ≥ 20.9, `npx`, plus `pnpm`/`yarn`/`bun` if chosen |
+| Laravel | `php` ≥ 8.3 (for Laravel 13), `composer` ≥ 2.2 |
+| ASP.NET Core | `dotnet` SDK ≥ the target framework (10.0 by default) |
 | always | `git` |
 
-Kiln checks for these before creating anything. Docker is not required.
+Kiln checks these, including versions, before creating anything; `--dry-run`
+shows the result. Docker is not required.
 
 ### Safety
 
@@ -88,6 +133,10 @@ Kiln checks for these before creating anything. Docker is not required.
 cargo test
 ```
 
+CI runs formatting, clippy and the tests on Linux, macOS and Windows. A weekly
+workflow (`e2e.yml`, also runnable by hand) creates real projects with the real
+tools and builds them, so upstream template changes are caught early.
+
 The tests don't need Node, PHP or .NET installed. Only `git` is used, by one
 end-to-end test.
 
@@ -97,10 +146,13 @@ end-to-end test.
 src/
 ├── cli.rs          argument definitions (clap)
 ├── config.rs       project name validation, prompting, config resolution
+├── recipe.rs       recipe files
 ├── plan.rs         Plan / Step: the data that describes a run
 ├── scaffold.rs     builds the Plan; generates README, docs, .gitignore
 ├── edit.rs         targeted edits to generated files (.env keys, JSON values, anchored inserts)
-├── exec.rs         preflight checks, executes a Plan, rollback
+├── exec.rs         preflight checks, executes a Plan (parallel lanes), rollback
+├── ui.rs           progress display
+├── version.rs      parsing tool versions
 ├── update.rs       `kiln update`
 └── providers/      one module per technology
 ```

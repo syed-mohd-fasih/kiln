@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use crate::config::ProjectConfig;
-use crate::plan::{Plan, Step};
+use crate::plan::{Lane, Plan, Step};
 use crate::providers::database;
 use crate::providers::{AppProvider, Wire};
 
@@ -13,20 +13,19 @@ pub const FRONTEND_DIR: &str = "frontend";
 pub const BACKEND_DIR: &str = "backend";
 
 pub fn build_plan(config: &ProjectConfig, parent: &Path) -> Plan {
-    let mut plan = Plan {
-        root: parent.join(config.name.as_str()),
-        tools: Vec::new(),
-        steps: Vec::new(),
-    };
+    let mut plan = Plan::new(parent.join(config.name.as_str()));
 
     let apps = apps(config);
     for (dir, app) in &apps {
         for tool in app.required_tools() {
-            plan.require(tool, app.name());
+            plan.require(tool.program, app.name(), tool.min_version);
         }
-        plan.steps.extend(app.init_steps(dir, &config.name));
+        plan.lanes.push(Lane {
+            label: dir.to_string(),
+            steps: app.init_steps(dir, &config.name),
+        });
     }
-    plan.require("git", "Git initialization");
+    plan.require("git", "Git initialization", None);
 
     for wire in wiring(config) {
         plan.steps.extend(wire.steps);
@@ -34,26 +33,35 @@ pub fn build_plan(config: &ProjectConfig, parent: &Path) -> Plan {
 
     if let Some(db) = config.database {
         let db = db.spec();
-        plan.steps.push(Step::write("compose.yaml", database::compose_file(db, &config.name)));
-        plan.steps.push(Step::write(".env.example", db.env_example(&config.name)));
+        plan.steps.push(Step::write(
+            "compose.yaml",
+            database::compose_file(db, &config.name),
+        ));
+        plan.steps
+            .push(Step::write(".env.example", db.env_example(&config.name)));
     }
 
     plan.steps.push(Step::write("README.md", readme(config)));
-    plan.steps.push(Step::write("docs/README.md", docs_readme(config)));
+    plan.steps
+        .push(Step::write("docs/README.md", docs_readme(config)));
     plan.steps.push(Step::write(".gitignore", gitignore()));
 
     // Last, so a repository only appears once everything else succeeded.
-    plan.steps.push(Step::run("Initialize Git repository", "git", &["init", "--quiet"]));
+    plan.steps.push(Step::run(
+        "Initialize Git repository",
+        "git",
+        &["init", "--quiet"],
+    ));
     plan
 }
 
-fn apps(config: &ProjectConfig) -> Vec<(&'static str, &'static dyn AppProvider)> {
+fn apps(config: &ProjectConfig) -> Vec<(&'static str, &dyn AppProvider)> {
     let mut apps = Vec::new();
-    if let Some(f) = config.frontend {
-        apps.push((FRONTEND_DIR, f.provider()));
+    if let Some(f) = config.frontend_provider() {
+        apps.push((FRONTEND_DIR, f));
     }
-    if let Some(b) = config.backend {
-        apps.push((BACKEND_DIR, b.provider()));
+    if let Some(b) = config.backend_provider() {
+        apps.push((BACKEND_DIR, b));
     }
     apps
 }
@@ -62,8 +70,8 @@ fn apps(config: &ProjectConfig) -> Vec<(&'static str, &'static dyn AppProvider)>
 /// configures its own side; this only decides which pairs to connect.
 pub fn wiring(config: &ProjectConfig) -> Vec<Wire> {
     let mut wires = Vec::new();
-    let frontend = config.frontend.map(|f| f.provider());
-    let backend = config.backend.map(|b| b.provider());
+    let frontend = config.frontend_provider();
+    let backend = config.backend_provider();
 
     if let (Some(fe), Some(be)) = (frontend, backend)
         && let Some(origin) = fe.dev_origin()
@@ -88,9 +96,9 @@ pub fn readme(config: &ProjectConfig) -> String {
 
     s.push_str("## Stack\n\n");
     s.push_str("| Component | Technology |\n|---|---|\n");
-    let label = |p: Option<&'static dyn AppProvider>| p.map_or("None", |p| p.name());
-    let _ = writeln!(s, "| Frontend | {} |", label(config.frontend.map(|f| f.provider())));
-    let _ = writeln!(s, "| Backend | {} |", label(config.backend.map(|b| b.provider())));
+    let label = |p: Option<&dyn AppProvider>| p.map_or("None", |p| p.name());
+    let _ = writeln!(s, "| Frontend | {} |", label(config.frontend_provider()));
+    let _ = writeln!(s, "| Backend | {} |", label(config.backend_provider()));
     let _ = writeln!(s, "| Database | {} |\n", db.map_or("None", |d| d.name()));
 
     s.push_str("## Layout\n\n```text\n");
@@ -180,12 +188,12 @@ mod tests {
             frontend: f,
             backend: b,
             database: d,
+            options: Default::default(),
         }
     }
 
     fn written(plan: &Plan) -> Vec<String> {
-        plan.steps
-            .iter()
+        plan.all_steps()
             .filter_map(|s| match s {
                 Step::Write { path, .. } => Some(path.to_string_lossy().into_owned()),
                 _ => None,
@@ -194,18 +202,18 @@ mod tests {
     }
 
     fn file<'a>(plan: &'a Plan, name: &str) -> &'a str {
-        plan.steps
-            .iter()
+        plan.all_steps()
             .find_map(|s| match s {
-                Step::Write { path, contents } if path == Path::new(name) => Some(contents.as_str()),
+                Step::Write { path, contents } if path == Path::new(name) => {
+                    Some(contents.as_str())
+                }
                 _ => None,
             })
             .unwrap_or_else(|| panic!("{name} not in plan"))
     }
 
     fn programs(plan: &Plan) -> Vec<&str> {
-        plan.steps
-            .iter()
+        plan.all_steps()
             .filter_map(|s| match s {
                 Step::Run { program, .. } => Some(*program),
                 _ => None,
@@ -216,7 +224,11 @@ mod tests {
     #[test]
     fn full_stack_plan() {
         let plan = build_plan(
-            &config(Some(Frontend::NextJs), Some(Backend::Laravel), Some(Database::Postgres)),
+            &config(
+                Some(Frontend::NextJs),
+                Some(Backend::Laravel),
+                Some(Database::Postgres),
+            ),
             Path::new("/work"),
         );
         assert_eq!(plan.root, PathBuf::from("/work/shop"));
@@ -237,8 +249,7 @@ mod tests {
     }
 
     fn edits(plan: &Plan) -> Vec<(String, &Edit)> {
-        plan.steps
-            .iter()
+        plan.all_steps()
             .filter_map(|s| match s {
                 Step::Edit { path, edit } => Some((path.to_string_lossy().into_owned(), edit)),
                 _ => None,
@@ -247,13 +258,22 @@ mod tests {
     }
 
     fn env_value<'a>(edit: &'a Edit, key: &str) -> &'a str {
-        let Edit::SetEnv(pairs) = edit else { panic!("not an env edit") };
-        pairs.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str()).unwrap()
+        let Edit::SetEnv(pairs) = edit else {
+            panic!("not an env edit")
+        };
+        pairs
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.as_str())
+            .unwrap()
     }
 
     #[test]
     fn laravel_is_pointed_at_the_database_in_env_and_example() {
-        let plan = build_plan(&config(None, Some(Backend::Laravel), Some(Database::Mysql)), Path::new("."));
+        let plan = build_plan(
+            &config(None, Some(Backend::Laravel), Some(Database::Mysql)),
+            Path::new("."),
+        );
         let e = edits(&plan);
         let paths: Vec<_> = e.iter().map(|(p, _)| p.as_str()).collect();
         assert_eq!(paths, ["backend/.env", "backend/.env.example"]);
@@ -270,30 +290,47 @@ mod tests {
     #[test]
     fn wiring_matches_env_example_credentials() {
         for db in [Database::Postgres, Database::Mysql, Database::SqlServer] {
-            let plan = build_plan(&config(None, Some(Backend::Laravel), Some(db)), Path::new("."));
+            let plan = build_plan(
+                &config(None, Some(Backend::Laravel), Some(db)),
+                Path::new("."),
+            );
             let env = file(&plan, ".env.example");
             let (_, edit) = &edits(&plan)[0];
             for key in ["DB_PORT", "DB_PASSWORD"] {
                 let v = env_value(edit, key);
-                assert!(env.contains(&format!("={v}\n")), "{db:?}: {key}={v} not in .env.example");
+                assert!(
+                    env.contains(&format!("={v}\n")),
+                    "{db:?}: {key}={v} not in .env.example"
+                );
             }
         }
     }
 
     #[test]
     fn dotnet_gets_connection_string() {
-        let plan = build_plan(&config(None, Some(Backend::Dotnet), Some(Database::Postgres)), Path::new("."));
+        let plan = build_plan(
+            &config(None, Some(Backend::Dotnet), Some(Database::Postgres)),
+            Path::new("."),
+        );
         let e = edits(&plan);
         assert_eq!(e.len(), 1);
         assert_eq!(e[0].0, "backend/appsettings.Development.json");
-        let Edit::SetJson { pointer, value } = e[0].1 else { panic!() };
+        let Edit::SetJson { pointer, value } = e[0].1 else {
+            panic!()
+        };
         assert_eq!(pointer, "/ConnectionStrings/Default");
-        assert_eq!(value, "Host=127.0.0.1;Port=5432;Database=shop;Username=app;Password=change_me");
+        assert_eq!(
+            value,
+            "Host=127.0.0.1;Port=5432;Database=shop;Username=app;Password=change_me"
+        );
     }
 
     #[test]
     fn nextjs_and_dotnet_are_connected() {
-        let plan = build_plan(&config(Some(Frontend::NextJs), Some(Backend::Dotnet), None), Path::new("."));
+        let plan = build_plan(
+            &config(Some(Frontend::NextJs), Some(Backend::Dotnet), None),
+            Path::new("."),
+        );
         let paths: Vec<_> = edits(&plan).into_iter().map(|(p, _)| p).collect();
         assert_eq!(
             paths,
@@ -314,13 +351,24 @@ mod tests {
 
     #[test]
     fn nextjs_and_laravel_installs_api_routes() {
-        let plan = build_plan(&config(Some(Frontend::NextJs), Some(Backend::Laravel), None), Path::new("."));
-        let artisan = plan.steps.iter().find_map(|s| match s {
-            Step::Run { program: "php", args, cwd, .. } => Some((args, cwd)),
+        let plan = build_plan(
+            &config(Some(Frontend::NextJs), Some(Backend::Laravel), None),
+            Path::new("."),
+        );
+        let artisan = plan.all_steps().find_map(|s| match s {
+            Step::Run {
+                program: "php",
+                args,
+                cwd,
+                ..
+            } => Some((args, cwd)),
             _ => None,
         });
         let (args, cwd) = artisan.expect("install:api step");
-        assert_eq!(args[..2], ["artisan".to_string(), "install:api".to_string()]);
+        assert_eq!(
+            args[..2],
+            ["artisan".to_string(), "install:api".to_string()]
+        );
         assert_eq!(cwd, Path::new("backend"));
     }
 
@@ -340,17 +388,31 @@ mod tests {
     #[test]
     fn wiring_runs_after_apps_exist() {
         let plan = build_plan(
-            &config(Some(Frontend::NextJs), Some(Backend::Dotnet), Some(Database::Mysql)),
+            &config(
+                Some(Frontend::NextJs),
+                Some(Backend::Dotnet),
+                Some(Database::Mysql),
+            ),
             Path::new("."),
         );
-        let last_init = plan.steps.iter().rposition(|s| matches!(s, Step::Run { program: "dotnet" | "npx", .. })).unwrap();
-        let first_edit = plan.steps.iter().position(|s| matches!(s, Step::Edit { .. })).unwrap();
-        assert!(last_init < first_edit);
+        let labels: Vec<_> = plan.lanes.iter().map(|l| l.label.as_str()).collect();
+        assert_eq!(labels, ["frontend", "backend"]);
+        // Lanes only create apps; everything that touches them comes after.
+        assert!(
+            plan.lanes
+                .iter()
+                .flat_map(|l| &l.steps)
+                .all(|s| matches!(s, Step::Run { .. }))
+        );
+        assert!(plan.steps.iter().any(|s| matches!(s, Step::Edit { .. })));
     }
 
     #[test]
     fn git_init_is_last_and_only_once() {
-        let plan = build_plan(&config(Some(Frontend::NextJs), Some(Backend::Dotnet), None), Path::new("."));
+        let plan = build_plan(
+            &config(Some(Frontend::NextJs), Some(Backend::Dotnet), None),
+            Path::new("."),
+        );
         let last = plan.steps.last().unwrap();
         assert!(matches!(last, Step::Run { program: "git", .. }));
         assert_eq!(programs(&plan).iter().filter(|p| **p == "git").count(), 1);
@@ -359,7 +421,9 @@ mod tests {
     #[test]
     fn nextjs_does_not_create_nested_repo() {
         let plan = build_plan(&config(Some(Frontend::NextJs), None, None), Path::new("."));
-        let Step::Run { args, .. } = &plan.steps[0] else { panic!() };
+        let Step::Run { args, .. } = plan.all_steps().next().unwrap() else {
+            panic!()
+        };
         assert!(args.contains(&"--disable-git".to_string()));
         assert!(args.contains(&FRONTEND_DIR.to_string()));
     }
@@ -369,16 +433,36 @@ mod tests {
         let mut c = config(None, Some(Backend::Dotnet), None);
         c.name = ProjectName::parse("my-api").unwrap();
         let plan = build_plan(&c, Path::new("."));
-        let Step::Run { args, .. } = &plan.steps[0] else { panic!() };
-        assert_eq!(args, &["new", "webapi", "--output", "backend", "--name", "MyApi"]);
-        let Step::Run { args, .. } = &plan.steps[1] else { panic!() };
+        let all: Vec<_> = plan.all_steps().collect();
+        let Step::Run { args, .. } = all[0] else {
+            panic!()
+        };
+        assert_eq!(
+            args,
+            &[
+                "new",
+                "webapi",
+                "--output",
+                "backend",
+                "--name",
+                "MyApi",
+                "--framework",
+                "net10.0"
+            ]
+        );
+        let Step::Run { args, .. } = all[1] else {
+            panic!()
+        };
         assert_eq!(args, &["new", "gitignore", "--output", "backend"]);
     }
 
     #[test]
     fn frontend_only_has_no_database_files() {
         let plan = build_plan(&config(Some(Frontend::NextJs), None, None), Path::new("."));
-        assert_eq!(written(&plan), ["README.md", "docs/README.md", ".gitignore"]);
+        assert_eq!(
+            written(&plan),
+            ["README.md", "docs/README.md", ".gitignore"]
+        );
         let readme = file(&plan, "README.md");
         assert!(!readme.contains("docker compose"));
         assert!(!readme.contains("backend/"));
@@ -389,7 +473,11 @@ mod tests {
     fn database_only_needs_only_git() {
         let plan = build_plan(&config(None, None, Some(Database::Mysql)), Path::new("."));
         let tools: Vec<_> = plan.tools.iter().map(|t| t.program).collect();
-        assert_eq!(tools, ["git"], "docker must not be required to generate config");
+        assert_eq!(
+            tools,
+            ["git"],
+            "docker must not be required to generate config"
+        );
     }
 
     #[test]
@@ -401,18 +489,30 @@ mod tests {
             assert!(compose.starts_with("# Generated by Kiln"));
             assert!(compose.contains("name: shop\n"));
             assert!(compose.contains("restart: unless-stopped"));
-            assert!(compose.contains("\"127.0.0.1:${"), "{db:?}: ports bound to localhost");
+            assert!(
+                compose.contains("\"127.0.0.1:${"),
+                "{db:?}: ports bound to localhost"
+            );
             // Every ${VAR...} used by compose is documented in .env.example.
-            for var in compose.split("${").skip(1).map(|r| r.split([':', '}']).next().unwrap()) {
-                assert!(env.contains(&format!("\n{var}=")) || env.starts_with(&format!("{var}=")),
-                    "{db:?}: {var} missing from .env.example");
+            for var in compose
+                .split("${")
+                .skip(1)
+                .map(|r| r.split([':', '}']).next().unwrap())
+            {
+                assert!(
+                    env.contains(&format!("\n{var}=")) || env.starts_with(&format!("{var}=")),
+                    "{db:?}: {var} missing from .env.example"
+                );
             }
         }
     }
 
     #[test]
     fn env_example_uses_placeholders_and_project_db_name() {
-        let plan = build_plan(&config(None, None, Some(Database::Postgres)), Path::new("."));
+        let plan = build_plan(
+            &config(None, None, Some(Database::Postgres)),
+            Path::new("."),
+        );
         let env = file(&plan, ".env.example");
         assert!(env.contains("POSTGRES_DB=shop\n"));
         assert!(env.contains("POSTGRES_PASSWORD=change_me\n"));
@@ -420,14 +520,21 @@ mod tests {
 
     #[test]
     fn sqlserver_eula_is_not_preaccepted() {
-        let plan = build_plan(&config(None, None, Some(Database::SqlServer)), Path::new("."));
+        let plan = build_plan(
+            &config(None, None, Some(Database::SqlServer)),
+            Path::new("."),
+        );
         assert!(file(&plan, ".env.example").contains("MSSQL_ACCEPT_EULA=\n"));
     }
 
     #[test]
     fn readme_mentions_selected_stack_and_laravel_db_driver() {
         let plan = build_plan(
-            &config(Some(Frontend::NextJs), Some(Backend::Laravel), Some(Database::Postgres)),
+            &config(
+                Some(Frontend::NextJs),
+                Some(Backend::Laravel),
+                Some(Database::Postgres),
+            ),
             Path::new("."),
         );
         let readme = file(&plan, "README.md");
